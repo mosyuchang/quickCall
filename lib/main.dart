@@ -31,12 +31,24 @@ class AutoDialerApp extends StatelessWidget {
   }
 }
 
+class RatingOption {
+  final int score;
+  final String label;
+  final Color color;
+
+  const RatingOption({
+    required this.score,
+    required this.label,
+    required this.color,
+  });
+}
+
 class Customer {
   final String name;
-  final List<String> phones; // 支持多号码
+  final List<String> phones;
   final String address;
-  int currentPhoneIndex;     // 当前拨打到第几个号码
-  int? rating;               // 2-7 有效评分（1为空号直接剔除）
+  int currentPhoneIndex;
+  int? rating;
 
   Customer({
     required this.name,
@@ -78,7 +90,7 @@ class AutoDialerPage extends StatefulWidget {
 class _AutoDialerPageState extends State<AutoDialerPage> {
   List<Customer> customers = [];
   int currentIndex = 0;
-  int removedCount = 0; // 已剔除空号数
+  int removedCount = 0;
 
   bool isCalling = false;
   bool isCountingDown = false;
@@ -86,14 +98,14 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
   Timer? _countdownTimer;
   StreamSubscription<PhoneState>? _phoneStateSub;
 
-  final List> ratingOptions = [
-    {'score': 1, 'label': '1 · 空号剔除', 'color': Colors.red},
-    {'score': 2, 'label': '2 · 拒接/未通', 'color': Colors.blueGrey},
-    {'score': 3, 'label': '3 · 无意向', 'color': Colors.grey},
-    {'score': 4, 'label': '4 · 犹豫再联系', 'color': Colors.orange},
-    {'score': 5, 'label': '5 · 一般意向', 'color': Colors.blue},
-    {'score': 6, 'label': '6 · 较强意向', 'color': Colors.teal},
-    {'score': 7, 'label': '7 · 极高诚意', 'color': Colors.green},
+  final List<RatingOption> ratingOptions = const [
+    RatingOption(score: 1, label: '1 · 空号剔除', color: Colors.red),
+    RatingOption(score: 2, label: '2 · 拒接/未通', color: Colors.blueGrey),
+    RatingOption(score: 3, label: '3 · 无意向', color: Colors.grey),
+    RatingOption(score: 4, label: '4 · 犹豫再联系', color: Colors.orange),
+    RatingOption(score: 5, label: '5 · 一般意向', color: Colors.blue),
+    RatingOption(score: 6, label: '6 · 较强意向', color: Colors.teal),
+    RatingOption(score: 7, label: '7 · 极高诚意', color: Colors.green),
   ];
 
   @override
@@ -219,7 +231,6 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
                       (pCol < row.length ? row[pCol]?.value?.toString() : '')
                               ?.trim() ??
                           '';
-                  // 自动提取单元格内的多个号码（兼容逗号、斜杠、空格、换行分隔）
                   final extractedPhones = RegExp(r'\d{7,15}')
                       .allMatches(rawPhoneStr)
                       .map((m) => m.group(0)!)
@@ -357,21 +368,20 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
               spacing: 10,
               runSpacing: 10,
               children: ratingOptions.map((opt) {
-                final Color color = opt['color'];
                 return SizedBox(
                   width: (MediaQuery.of(ctx).size.width - 50) / 2,
                   child: FilledButton.tonal(
                     style: FilledButton.styleFrom(
-                      backgroundColor: color.withOpacity(0.12),
-                      foregroundColor: color,
+                      backgroundColor: opt.color.withOpacity(0.12),
+                      foregroundColor: opt.color,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
                     onPressed: () {
                       Navigator.pop(ctx);
-                      _handleRatingResult(opt['score']);
+                      _handleRatingResult(opt.score);
                     },
                     child: Text(
-                      opt['label'],
+                      opt.label,
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
@@ -389,19 +399,15 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
 
     setState(() {
       if (score == 1) {
-        // 1. 空号：剔除当前这个空号
         current.phones.removeAt(current.currentPhoneIndex);
         removedCount++;
         if (current.phones.isEmpty) {
-          // 所有号码都是空号，剔除整个客户
           customers.removeAt(currentIndex);
         } else if (current.currentPhoneIndex >= current.phones.length) {
-          // 最后一个号码是空号，切到下一位客户
           current.currentPhoneIndex = 0;
           currentIndex++;
         }
       } else if (score == 2) {
-        // 2. 拒接/未通：有备用号则顺延打下一个号，否则换下一位客户
         if (current.currentPhoneIndex + 1 < current.phones.length) {
           current.currentPhoneIndex++;
         } else {
@@ -409,7 +415,6 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
           currentIndex++;
         }
       } else {
-        // 3-7. 已接通：记录意向度，跳过剩余备用号，直接下一位客户
         current.rating = score;
         currentIndex++;
       }
@@ -473,7 +478,6 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            // 顶部数据看板
             Row(
               children: [
                 _buildStatCard('待拨打', '${customers.length - currentIndex}', Colors.blue),
@@ -484,8 +488,6 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
               ],
             ),
             const SizedBox(height: 16),
-
-            // 当前客户主卡片
             if (current != null)
               Card(
                 elevation: 0,
@@ -597,10 +599,7 @@ class _AutoDialerPageState extends State<AutoDialerPage> {
                   ),
                 ),
               ),
-
             const SizedBox(height: 16),
-
-            // 底部客户列表
             if (customers.isNotEmpty)
               Expanded(
                 child: ListView.separated(
