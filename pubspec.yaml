@@ -1,21 +1,27 @@
-name: quickCall
-description: A standard Flutter project.
-publish_to: "none"
-
+name: quick_call
+description: 智能外呼助手
+publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ">=3.0.0 <4.0.0"
+  sdk: '>=3.2.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
+  file_picker: ^8.0.0
+  excel: ^4.0.2
+  flutter_phone_direct_caller: ^2.1.1
+  phone_state: ^1.0.4
+  permission_handler: ^11.3.1
+  shared_preferences: ^2.3.2
+  path_provider: ^2.1.4
+  share_plus: ^10.0.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^4.0.0
 
 flutter:
   uses-material-design: true

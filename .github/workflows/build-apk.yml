@@ -1,0 +1,38 @@
+name: Build Android APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+
+      - name: Generate Android platform files
+        run: flutter create . --platforms=android --project-name quick_call
+
+      - name: Inject permissions and Gradle compatibility fix
+        run: |
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.CALL_PHONE" />\n    <uses-permission android:name="android.permission.READ_PHONE_STATE" />' android/app/src/main/AndroidManifest.xml
+          sed -i '/^subprojects {/i subprojects {\n    afterEvaluate { project ->\n        if (project.hasProperty("android") && project.android.namespace == null) {\n            project.android.namespace = project.group ? project.group.toString() : "com.fix.${project.name}"\n        }\n    }\n}\n' android/build.gradle
+
+      - name: Install dependencies and build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quickCall-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
