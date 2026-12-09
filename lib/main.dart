@@ -65,10 +65,10 @@ class Customer {
   final List<String> phones;
   final String address;
   int currentPhoneIndex;
-  int? rating; // 2-7 有效评分（1为空号剔除）
+  int? rating;
   List<LeadNote> notes;
-  String? reminderAt; // ISO8601 字符串，用于 5-7 分回拨提醒
-  String? customFloorPlanId; // 手动绑定的户型图 ID
+  String? reminderAt;
+  String? customFloorPlanId;
 
   Customer({
     required this.id,
@@ -109,8 +109,8 @@ class Customer {
     final parsedNotes = <LeadNote>[];
     if (rawNotes is List) {
       for (final item in rawNotes) {
-        if (item is Map<String, dynamic>) {
-          parsedNotes.add(LeadNote.fromJson(item));
+        if (item is Map) {
+          parsedNotes.add(LeadNote.fromJson(Map<String, dynamic>.from(item)));
         }
       }
     }
@@ -156,8 +156,8 @@ class ContactListGroup {
     final parsedCustomers = <Customer>[];
     if (rawList is List) {
       for (final item in rawList) {
-        if (item is Map<String, dynamic>) {
-          final c = Customer.fromJson(item);
+        if (item is Map) {
+          final c = Customer.fromJson(Map<String, dynamic>.from(item));
           if (c.phones.isNotEmpty) parsedCustomers.add(c);
         }
       }
@@ -176,9 +176,9 @@ class ContactListGroup {
 
 class FloorPlanItem {
   final String id;
-  final String title; // 例如：138㎡ 三房两厅两卫
-  final String communityKeyword; // 例如：银霄路39弄 或 浦东世纪花园2期
-  final String roomKeyword; // 例如：01室 或 9号01室（可留空匹配整个小区）
+  final String title;
+  final String communityKeyword;
+  final String roomKeyword;
   final String imagePath;
 
   FloorPlanItem({
@@ -208,12 +208,12 @@ class FloorPlanItem {
 
 class DealRecord {
   final String id;
-  final String community; // 小区或路名弄号，如 银霄路39弄 / 浦东世纪花园2期
-  final String roomInfo; // 房号或户型，如 9号801室 / 01室 / 138㎡三房
-  final String area; // 面积，如 138㎡
-  final String totalPrice; // 成交总价，如 1180万
-  final String unitPrice; // 单价，如 8.55万/㎡
-  final String dealDate; // 成交日期，如 2026-10
+  final String community;
+  final String roomInfo;
+  final String area;
+  final String totalPrice;
+  final String unitPrice;
+  final String dealDate;
   final String note;
 
   DealRecord({
@@ -262,7 +262,7 @@ class HighIntentLeadRef {
   });
 }
 
-// ==================== 主容器（四栏导航 + 全局状态） ====================
+// ==================== 主容器（四栏导航 + 双保险挂断监听） ====================
 
 class MainShellPage extends StatefulWidget {
   const MainShellPage({super.key});
@@ -271,7 +271,8 @@ class MainShellPage extends StatefulWidget {
   State<MainShellPage> createState() => _MainShellPageState();
 }
 
-class _MainShellPageState extends State<MainShellPage> {
+class _MainShellPageState extends State<MainShellPage>
+    with WidgetsBindingObserver {
   int _tabIndex = 0;
 
   List<ContactListGroup> contactLists = [];
@@ -279,7 +280,13 @@ class _MainShellPageState extends State<MainShellPage> {
   List<FloorPlanItem> floorPlans = [];
   List<DealRecord> dealRecords = [];
 
+  // 外呼与挂断双保险状态位
   bool isCalling = false;
+  bool _hasLeftAppForCall = false;
+  bool _pendingRatingSheet = false;
+  bool _isAppResumed = true;
+  bool _isRatingSheetOpen = false;
+
   bool isCountingDown = false;
   int countdownSeconds = 3;
   Timer? _countdownTimer;
@@ -293,9 +300,9 @@ class _MainShellPageState extends State<MainShellPage> {
     RatingOption(score: 2, label: '2 · 拒接/未通', color: Colors.blueGrey),
     RatingOption(score: 3, label: '3 · 无意向', color: Colors.grey),
     RatingOption(score: 4, label: '4 · 犹豫再联系', color: Colors.orange),
-    RatingOption(score: 5, label: '5 · 一般意向 ⭐', color: Colors.blue),
-    RatingOption(score: 6, label: '6 · 较强意向 🔥', color: Colors.teal),
-    RatingOption(score: 7, label: '7 · 极高诚意 💎', color: Colors.green),
+    RatingOption(score: 5, label: '5 · 一般意向', color: Colors.blue),
+    RatingOption(score: 6, label: '6 · 较强意向', color: Colors.teal),
+    RatingOption(score: 7, label: '7 · 极高诚意', color: Colors.green),
   ];
 
   ContactListGroup? get activeList {
@@ -309,16 +316,52 @@ class _MainShellPageState extends State<MainShellPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadAllData();
     _initPermissionsAndListener();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _phoneStateSub?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  // ==================== App 前后台切换监听（兜底对方挂断） ====================
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _isAppResumed = false;
+      if (isCalling) {
+        _hasLeftAppForCall = true;
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppResumed = true;
+      if (_pendingRatingSheet) {
+        _triggerRatingSheetSafely();
+      } else if (isCalling && _hasLeftAppForCall) {
+        // 对方挂断或空号断线时，系统拨号界面关闭切回App，延迟350ms兜底弹出评价面板
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (mounted && isCalling && _hasLeftAppForCall && _isAppResumed) {
+            _triggerRatingSheetSafely();
+          }
+        });
+      }
+    }
+  }
+
+  void _triggerRatingSheetSafely() {
+    if (_isRatingSheetOpen) return;
+    setState(() {
+      isCalling = false;
+      _hasLeftAppForCall = false;
+      _pendingRatingSheet = false;
+    });
+    _showRatingSheet();
   }
 
   String _nowFormatted() {
@@ -343,28 +386,30 @@ class _MainShellPageState extends State<MainShellPage> {
   Future<void> _loadAllData() async {
     final prefs = await SharedPreferences.getInstance();
 
-    // 1. 加载多联系表（兼容 V1 旧数据自动迁移）
     final rawLists = prefs.getString('v2_contact_lists');
     if (rawLists != null) {
       final decoded = jsonDecode(rawLists);
       if (decoded is List) {
-        contactLists = decoded
-            .whereType>()
-            .map((e) => ContactListGroup.fromJson(e))
-            .toList();
+        for (final e in decoded) {
+          if (e is Map) {
+            contactLists
+                .add(ContactListGroup.fromJson(Map<String, dynamic>.from(e)));
+          }
+        }
       }
       activeListId = prefs.getString('v2_active_list_id') ?? '';
     } else {
-      // 迁移 V1 数据
       final legacyJson = prefs.getString('customers_json');
       if (legacyJson != null) {
         final decoded = jsonDecode(legacyJson);
         if (decoded is List) {
-          final legacyCustomers = decoded
-              .whereType>()
-              .map((e) => Customer.fromJson(e))
-              .where((c) => c.phones.isNotEmpty)
-              .toList();
+          final legacyCustomers = <Customer>[];
+          for (final e in decoded) {
+            if (e is Map) {
+              final c = Customer.fromJson(Map<String, dynamic>.from(e));
+              if (c.phones.isNotEmpty) legacyCustomers.add(c);
+            }
+          }
           if (legacyCustomers.isNotEmpty) {
             final group = ContactListGroup(
               id: 'legacy_default',
@@ -385,27 +430,28 @@ class _MainShellPageState extends State<MainShellPage> {
       activeListId = contactLists.first.id;
     }
 
-    // 2. 加载户型图库
     final rawPlans = prefs.getString('v2_floor_plans');
     if (rawPlans != null) {
       final decoded = jsonDecode(rawPlans);
       if (decoded is List) {
-        floorPlans = decoded
-            .whereType>()
-            .map((e) => FloorPlanItem.fromJson(e))
-            .toList();
+        for (final e in decoded) {
+          if (e is Map) {
+            floorPlans
+                .add(FloorPlanItem.fromJson(Map<String, dynamic>.from(e)));
+          }
+        }
       }
     }
 
-    // 3. 加载成交记录库
     final rawDeals = prefs.getString('v2_deal_records');
     if (rawDeals != null) {
       final decoded = jsonDecode(rawDeals);
       if (decoded is List) {
-        dealRecords = decoded
-            .whereType>()
-            .map((e) => DealRecord.fromJson(e))
-            .toList();
+        for (final e in decoded) {
+          if (e is Map) {
+            dealRecords.add(DealRecord.fromJson(Map<String, dynamic>.from(e)));
+          }
+        }
       }
     }
 
@@ -429,21 +475,28 @@ class _MainShellPageState extends State<MainShellPage> {
     );
   }
 
-  // ==================== 通话监听 ====================
+  // ==================== 通话状态流监听 ====================
 
   Future<void> _initPermissionsAndListener() async {
     await [Permission.phone].request();
     _phoneStateSub = PhoneState.stream.listen((PhoneState state) {
       if (state.status == PhoneStateStatus.CALL_ENDED && isCalling) {
-        setState(() => isCalling = false);
-        _showRatingSheet();
+        if (_isAppResumed) {
+          _triggerRatingSheetSafely();
+        } else {
+          // 通话已结束但系统拨号界面尚未退出，等切回App前台瞬间立即弹出
+          setState(() {
+            isCalling = false;
+            _hasLeftAppForCall = false;
+            _pendingRatingSheet = true;
+          });
+        }
       }
     });
   }
 
   // ==================== 智能匹配逻辑（户型图 & 同户型成交） ====================
 
-  // 从地址中提取室号尾号（如 201室 -> 01室, 1402室 -> 02室）
   String _extractRoomSuffix(String address) {
     final match = RegExp(r'(\d{2})\s*室').firstMatch(address);
     if (match != null) {
@@ -452,7 +505,6 @@ class _MainShellPageState extends State<MainShellPage> {
     return '';
   }
 
-  // 提取小区/路名弄号核心词
   List<String> _extractCommunityTokens(String address) {
     final tokens = <String>[];
     final knownMap = {
@@ -486,7 +538,6 @@ class _MainShellPageState extends State<MainShellPage> {
     if (floorPlans.isEmpty) return [];
     final results = <FloorPlanItem>[];
 
-    // 优先展示手动绑定的户型图
     if (c.customFloorPlanId != null) {
       for (final fp in floorPlans) {
         if (fp.id == c.customFloorPlanId) results.add(fp);
@@ -563,8 +614,8 @@ class _MainShellPageState extends State<MainShellPage> {
     if (result == null || result.files.single.path == null) return;
 
     final file = File(result.files.single.path!);
-    final fileName =
-        result.files.single.name.replaceAll(RegExp(r'\.xlsx$', caseSensitive: false), '');
+    final fileName = result.files.single.name
+        .replaceAll(RegExp(r'\.xlsx$', caseSensitive: false), '');
     final bytes = file.readAsBytesSync();
     final excel = Excel.decodeBytes(bytes);
 
@@ -589,11 +640,13 @@ class _MainShellPageState extends State<MainShellPage> {
           children: validSheets
               .map(
                 (sName) => SimpleDialogOption(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                   onPressed: () => Navigator.pop(ctx, sName),
                   child: Row(
                     children: [
-                      const Icon(Icons.table_chart, color: Color(0xFF2563EB), size: 20),
+                      const Icon(Icons.table_chart,
+                          color: Color(0xFF2563EB), size: 20),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -654,7 +707,7 @@ class _MainShellPageState extends State<MainShellPage> {
     int pCol = initPhone;
     int nCol = initName;
     int aCol = initAddr;
-    int rCol = initNote; // -1 表示不导入备注
+    int rCol = initNote;
     bool appendToCurrent = false;
     final nameController = TextEditingController(text: defaultListName);
 
@@ -669,7 +722,9 @@ class _MainShellPageState extends State<MainShellPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (activeList != null) ...[
-                  const Text('导入方式', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const Text('导入方式',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 6),
                   SegmentedButton<bool>(
                     segments: const [
@@ -701,7 +756,8 @@ class _MainShellPageState extends State<MainShellPage> {
                     ),
                     child: Text(
                       '将自动续接到「${activeList!.name}」末尾（自动跳过重复地址号码）',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF1E40AF)),
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFF1E40AF)),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -791,7 +847,8 @@ class _MainShellPageState extends State<MainShellPage> {
                     activeListId = newGroup.id;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                          content: Text('已新建联系表「${newGroup.name}」（共 ${loaded.length} 条）')),
+                          content: Text(
+                              '已新建联系表「${newGroup.name}」（共 ${loaded.length} 条）')),
                     );
                   }
                 });
@@ -914,6 +971,8 @@ class _MainShellPageState extends State<MainShellPage> {
       activeListId = group.id;
       group.currentIndex = index;
       isCalling = true;
+      _hasLeftAppForCall = false;
+      _pendingRatingSheet = false;
       isCountingDown = false;
       _tabIndex = 0;
     });
@@ -926,8 +985,9 @@ class _MainShellPageState extends State<MainShellPage> {
     if (group == null || group.currentIndex >= group.customers.length) return;
     final current = group.customers[group.currentIndex];
 
+    _isRatingSheetOpen = true;
     final noteController = TextEditingController();
-    int reminderPresetHours = 24; // 默认5-7分明天回拨提醒（0表示不提醒，-1表示自定义）
+    int reminderPresetHours = 24;
     DateTime? customReminderDt;
 
     final quickTags = ['诚意急售', '价格可谈', '报价偏高', '在出租', '年底考虑', '加微信发资料'];
@@ -955,7 +1015,8 @@ class _MainShellPageState extends State<MainShellPage> {
               children: [
                 Text(
                   '通话结束 · 标记与线索：${current.name}',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -963,8 +1024,6 @@ class _MainShellPageState extends State<MainShellPage> {
                   style: const TextStyle(color: Colors.grey, fontSize: 13),
                 ),
                 const SizedBox(height: 12),
-
-                // 快捷线索标签
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -980,8 +1039,6 @@ class _MainShellPageState extends State<MainShellPage> {
                   }).toList(),
                 ),
                 const SizedBox(height: 8),
-
-                // 线索输入框
                 TextField(
                   controller: noteController,
                   decoration: const InputDecoration(
@@ -992,27 +1049,40 @@ class _MainShellPageState extends State<MainShellPage> {
                   maxLines: 2,
                 ),
                 const SizedBox(height: 10),
-
-                // 高意向(5-7分)自动提醒时间设置
                 Row(
                   children: [
                     const Icon(Icons.alarm, size: 16, color: Color(0xFF2563EB)),
                     const SizedBox(width: 4),
-                    const Text('5-7分回拨提醒：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    const Text('5-7分回拨提醒：',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w600)),
                     Expanded(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            _buildReminderChip('2小时后', 2, reminderPresetHours,
-                                (v) => setSheetState(() => reminderPresetHours = v)),
-                            _buildReminderChip('明天此时', 24, reminderPresetHours,
-                                (v) => setSheetState(() => reminderPresetHours = v)),
-                            _buildReminderChip('3天后', 72, reminderPresetHours,
-                                (v) => setSheetState(() => reminderPresetHours = v)),
+                            _buildReminderChip(
+                                '2小时后',
+                                2,
+                                reminderPresetHours,
+                                (v) => setSheetState(
+                                    () => reminderPresetHours = v)),
+                            _buildReminderChip(
+                                '明天此时',
+                                24,
+                                reminderPresetHours,
+                                (v) => setSheetState(
+                                    () => reminderPresetHours = v)),
+                            _buildReminderChip(
+                                '3天后',
+                                72,
+                                reminderPresetHours,
+                                (v) => setSheetState(
+                                    () => reminderPresetHours = v)),
                             ChoiceChip(
                               label: Text(
-                                reminderPresetHours == -1 && customReminderDt != null
+                                reminderPresetHours == -1 &&
+                                        customReminderDt != null
                                     ? _formatDateTime(customReminderDt!)
                                     : '自定义',
                                 style: const TextStyle(fontSize: 11),
@@ -1028,8 +1098,12 @@ class _MainShellPageState extends State<MainShellPage> {
                                 }
                               },
                             ),
-                            _buildReminderChip('不提醒', 0, reminderPresetHours,
-                                (v) => setSheetState(() => reminderPresetHours = v)),
+                            _buildReminderChip(
+                                '不提醒',
+                                0,
+                                reminderPresetHours,
+                                (v) => setSheetState(
+                                    () => reminderPresetHours = v)),
                           ],
                         ),
                       ),
@@ -1037,8 +1111,6 @@ class _MainShellPageState extends State<MainShellPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
-
-                // 1-7 评分按钮
                 Wrap(
                   spacing: 10,
                   runSpacing: 10,
@@ -1081,7 +1153,9 @@ class _MainShellPageState extends State<MainShellPage> {
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      _isRatingSheetOpen = false;
+    });
   }
 
   Widget _buildReminderChip(
@@ -1195,7 +1269,6 @@ class _MainShellPageState extends State<MainShellPage> {
     setState(() => isCountingDown = false);
   }
 
-  // 手动补充/查看某位客户的全部线索记录
   void _showCustomerNotesDialog(Customer c) {
     final ctrl = TextEditingController();
     showDialog(
@@ -1272,7 +1345,6 @@ class _MainShellPageState extends State<MainShellPage> {
     );
   }
 
-  // 全屏缩放查看户型图
   void _showFullScreenImage(FloorPlanItem fp) {
     showDialog(
       context: context,
@@ -1334,7 +1406,6 @@ class _MainShellPageState extends State<MainShellPage> {
         }
       }
     }
-    // 排序：已到点提醒排最前 -> 未到点按时间升序 -> 评分高的在前
     list.sort((a, b) {
       final da = a.customer.reminderDateTime;
       final db = b.customer.reminderDateTime;
@@ -1412,7 +1483,6 @@ class _MainShellPageState extends State<MainShellPage> {
     final current = hasCurrent ? customers[currentIndex] : null;
     final calledCount = customers.where((c) => c.rating != null).length;
 
-    // 搜索匹配结果
     final searchResults = <int>[];
     if (searchQuery.trim().isNotEmpty) {
       final kw = searchQuery.trim().toLowerCase();
@@ -1426,20 +1496,24 @@ class _MainShellPageState extends State<MainShellPage> {
       }
     }
 
-    final matchedPlans =
-        current != null ? _matchFloorPlansForCustomer(current) : <FloorPlanItem>[];
+    final matchedPlans = current != null
+        ? _matchFloorPlansForCustomer(current)
+        : <FloorPlanItem>[];
     final matchedDeals =
         current != null ? _matchDealsForCustomer(current) : <DealRecord>[];
 
     return Scaffold(
       appBar: AppBar(
         title: contactLists.isEmpty
-            ? const Text('智能外呼助手 V2', style: TextStyle(fontWeight: FontWeight.bold))
+            ? const Text('智能外呼助手 V2',
+                style: TextStyle(fontWeight: FontWeight.bold))
             : DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   value: group?.id,
                   style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.bold, color: Colors.black87),
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87),
                   items: contactLists
                       .map((g) => DropdownMenuItem(
                             value: g.id,
@@ -1474,13 +1548,13 @@ class _MainShellPageState extends State<MainShellPage> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          // 到点提醒横幅
           if (dueCount > 0)
             InkWell(
               onTap: () => setState(() => _tabIndex = 1),
               child: Container(
                 margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                   color: Colors.red.shade50,
                   borderRadius: BorderRadius.circular(12),
@@ -1488,13 +1562,16 @@ class _MainShellPageState extends State<MainShellPage> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.notifications_active, color: Colors.red, size: 20),
+                    const Icon(Icons.notifications_active,
+                        color: Colors.red, size: 20),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         '有 $dueCount 位高意向客户已到提醒回拨时间！点击查看',
                         style: TextStyle(
-                            color: Colors.red.shade800, fontWeight: FontWeight.bold, fontSize: 13),
+                            color: Colors.red.shade800,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13),
                       ),
                     ),
                     const Icon(Icons.chevron_right, color: Colors.red),
@@ -1503,10 +1580,12 @@ class _MainShellPageState extends State<MainShellPage> {
               ),
             ),
 
-          // 数据统计栏
           Row(
             children: [
-              _buildStatCard('待拨打', '${(customers.length - currentIndex).clamp(0, 99999)}', Colors.blue),
+              _buildStatCard(
+                  '待拨打',
+                  '${(customers.length - currentIndex).clamp(0, 99999)}',
+                  Colors.blue),
               const SizedBox(width: 8),
               _buildStatCard('已跟进', '$calledCount', Colors.green),
               const SizedBox(width: 8),
@@ -1515,7 +1594,6 @@ class _MainShellPageState extends State<MainShellPage> {
           ),
           const SizedBox(height: 10),
 
-          // 搜索定位栏
           if (customers.isNotEmpty)
             TextField(
               controller: _searchController,
@@ -1542,7 +1620,6 @@ class _MainShellPageState extends State<MainShellPage> {
               onChanged: (v) => setState(() => searchQuery = v),
             ),
 
-          // 搜索结果下拉列表
           if (searchQuery.trim().isNotEmpty)
             Container(
               margin: const EdgeInsets.only(top: 6),
@@ -1550,13 +1627,15 @@ class _MainShellPageState extends State<MainShellPage> {
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(12),
                 boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8),
+                  BoxShadow(
+                      color: Colors.black.withOpacity(0.06), blurRadius: 8),
                 ],
               ),
               child: searchResults.isEmpty
                   ? const Padding(
                       padding: EdgeInsets.all(14),
-                      child: Text('未找到匹配的客户', style: TextStyle(color: Colors.grey)),
+                      child:
+                          Text('未找到匹配的客户', style: TextStyle(color: Colors.grey)),
                     )
                   : Column(
                       children: searchResults.take(8).map((idx) {
@@ -1564,7 +1643,8 @@ class _MainShellPageState extends State<MainShellPage> {
                         return ListTile(
                           dense: true,
                           title: Text('${item.name} · ${item.address}',
-                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold)),
                           subtitle: Text(item.phones.join(' / ')),
                           trailing: FilledButton.tonal(
                             onPressed: () {
@@ -1585,12 +1665,12 @@ class _MainShellPageState extends State<MainShellPage> {
 
           const SizedBox(height: 12),
 
-          // 当前客户核心外呼卡片
           if (current != null && group != null)
             Card(
               elevation: 0,
               color: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(
@@ -1601,19 +1681,26 @@ class _MainShellPageState extends State<MainShellPage> {
                       children: [
                         Text(
                           '进度：第 ${currentIndex + 1} / ${customers.length} 位',
-                          style: const TextStyle(color: Colors.grey, fontSize: 12),
+                          style:
+                              const TextStyle(color: Colors.grey, fontSize: 12),
                         ),
                         Row(
                           children: [
                             TextButton.icon(
-                              onPressed: () => _showCustomerNotesDialog(current),
+                              onPressed: () =>
+                                  _showCustomerNotesDialog(current),
                               icon: const Icon(Icons.edit_note, size: 18),
                               label: Text('线索(${current.notes.length})'),
                             ),
                             TextButton(
                               onPressed: () {
                                 _cancelCountdown();
-                                setState(() => group.currentIndex++);
+                                setState(() {
+                                  isCalling = false;
+                                  _hasLeftAppForCall = false;
+                                  _pendingRatingSheet = false;
+                                  group.currentIndex++;
+                                });
                                 _saveAllData();
                               },
                               child: const Text('跳过'),
@@ -1627,7 +1714,8 @@ class _MainShellPageState extends State<MainShellPage> {
                         Expanded(
                           child: Text(
                             current.name,
-                            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                            style: const TextStyle(
+                                fontSize: 24, fontWeight: FontWeight.bold),
                           ),
                         ),
                         if (current.rating != null)
@@ -1655,14 +1743,16 @@ class _MainShellPageState extends State<MainShellPage> {
                         if (current.phones.length > 1) ...[
                           const SizedBox(width: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: Colors.blue.withOpacity(0.1),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
                               '号码 ${current.currentPhoneIndex + 1}/${current.phones.length}',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF2563EB)),
+                              style: const TextStyle(
+                                  fontSize: 12, color: Color(0xFF2563EB)),
                             ),
                           ),
                         ],
@@ -1671,18 +1761,19 @@ class _MainShellPageState extends State<MainShellPage> {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        const Icon(Icons.location_on_outlined, size: 16, color: Colors.grey),
+                        const Icon(Icons.location_on_outlined,
+                            size: 16, color: Colors.grey),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
                             current.address,
-                            style: const TextStyle(color: Colors.black87, fontSize: 14),
+                            style: const TextStyle(
+                                color: Colors.black87, fontSize: 14),
                           ),
                         ),
                       ],
                     ),
 
-                    // 最新线索展示条
                     if (current.notes.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       InkWell(
@@ -1701,7 +1792,9 @@ class _MainShellPageState extends State<MainShellPage> {
                               Expanded(
                                 child: Text(
                                   '最新线索(${current.notes.first.time})：${current.notes.first.content}',
-                                  style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.amber.shade900),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -1712,7 +1805,6 @@ class _MainShellPageState extends State<MainShellPage> {
                       ),
                     ],
 
-                    // 匹配的户型图预览条
                     if (matchedPlans.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       InkWell(
@@ -1745,23 +1837,26 @@ class _MainShellPageState extends State<MainShellPage> {
                                     Text(
                                       '匹配户型：${matchedPlans.first.title}',
                                       style: const TextStyle(
-                                          fontWeight: FontWeight.bold, fontSize: 13),
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13),
                                     ),
                                     const Text(
                                       '点击查看高清户型大图',
-                                      style: TextStyle(fontSize: 11, color: Color(0xFF2563EB)),
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF2563EB)),
                                     ),
                                   ],
                                 ),
                               ),
-                              const Icon(Icons.zoom_in, color: Color(0xFF2563EB)),
+                              const Icon(Icons.zoom_in,
+                                  color: Color(0xFF2563EB)),
                             ],
                           ),
                         ),
                       ),
                     ],
 
-                    // 同小区同户型历史成交参考
                     if (matchedDeals.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -1795,7 +1890,8 @@ class _MainShellPageState extends State<MainShellPage> {
                                     padding: const EdgeInsets.only(top: 2),
                                     child: Text(
                                       '• ${d.roomInfo} | ${d.area} | ${d.totalPrice} (${d.unitPrice}) · ${d.dealDate}',
-                                      style: const TextStyle(fontSize: 12, color: Colors.black87),
+                                      style: const TextStyle(
+                                          fontSize: 12, color: Colors.black87),
                                     ),
                                   ),
                                 ),
@@ -1840,7 +1936,8 @@ class _MainShellPageState extends State<MainShellPage> {
               ),
               child: Column(
                 children: [
-                  const Icon(Icons.table_chart_outlined, size: 56, color: Colors.grey),
+                  const Icon(Icons.table_chart_outlined,
+                      size: 56, color: Colors.grey),
                   const SizedBox(height: 10),
                   Text(
                     customers.isEmpty
@@ -1854,7 +1951,6 @@ class _MainShellPageState extends State<MainShellPage> {
 
           const SizedBox(height: 14),
 
-          // 客户列表预览
           if (customers.isNotEmpty) ...[
             const Padding(
               padding: EdgeInsets.only(left: 4, bottom: 6),
@@ -1893,7 +1989,8 @@ class _MainShellPageState extends State<MainShellPage> {
                   title: Text(
                     '${item.name}  ·  ${item.address}',
                     style: TextStyle(
-                      fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                      fontWeight:
+                          isCurrent ? FontWeight.bold : FontWeight.normal,
                     ),
                   ),
                   subtitle: Text(
@@ -2005,7 +2102,9 @@ class _MainShellPageState extends State<MainShellPage> {
                               Icon(
                                 Icons.alarm,
                                 size: 15,
-                                color: isDue ? Colors.red : const Color(0xFF2563EB),
+                                color: isDue
+                                    ? Colors.red
+                                    : const Color(0xFF2563EB),
                               ),
                               const SizedBox(width: 4),
                               Text(
@@ -2056,8 +2155,8 @@ class _MainShellPageState extends State<MainShellPage> {
                             ),
                             const SizedBox(width: 8),
                             FilledButton.icon(
-                              onPressed: () =>
-                                  _dialCustomer(ref.listGroup, ref.customerIndex),
+                              onPressed: () => _dialCustomer(
+                                  ref.listGroup, ref.customerIndex),
                               icon: const Icon(Icons.call, size: 16),
                               label: const Text('立即回拨'),
                             ),
@@ -2076,7 +2175,8 @@ class _MainShellPageState extends State<MainShellPage> {
   Widget _buildFloorPlansTab() {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('小区户型图库', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('小区户型图库',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           FilledButton.icon(
             onPressed: _addFloorPlanFlow,
@@ -2252,7 +2352,8 @@ class _MainShellPageState extends State<MainShellPage> {
   Widget _buildDealsTab() {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('小区成交记录库', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('小区成交记录库',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           IconButton(
             icon: const Icon(Icons.upload_file),
@@ -2398,7 +2499,8 @@ class _MainShellPageState extends State<MainShellPage> {
         .toList();
 
     int cCol = headers.indexWhere((h) => h.contains('小区') || h.contains('地址'));
-    int rCol = headers.indexWhere((h) => h.contains('房号') || h.contains('户型') || h.contains('室'));
+    int rCol = headers
+        .indexWhere((h) => h.contains('房号') || h.contains('户型') || h.contains('室'));
     int aCol = headers.indexWhere((h) => h.contains('面积'));
     int tCol = headers.indexWhere((h) => h.contains('总价') || h.contains('成交价'));
     int uCol = headers.indexWhere((h) => h.contains('单价'));
@@ -2445,16 +2547,40 @@ class _MainShellPageState extends State<MainShellPage> {
                 setState(() {
                   for (int i = 0; i < rows.length; i++) {
                     final row = rows[i];
-                    final comm = (cCol < row.length ? row[cCol]?.value?.toString() : '')?.trim() ?? '';
+                    final comm = (cCol < row.length
+                                ? row[cCol]?.value?.toString()
+                                : '')
+                            ?.trim() ??
+                        '';
                     if (comm.isEmpty) continue;
                     dealRecords.add(DealRecord(
                       id: '${DateTime.now().microsecondsSinceEpoch}_d_$i',
                       community: comm,
-                      roomInfo: (rCol < row.length ? row[rCol]?.value?.toString() : '')?.trim() ?? '',
-                      area: (aCol < row.length ? row[aCol]?.value?.toString() : '')?.trim() ?? '',
-                      totalPrice: (tCol < row.length ? row[tCol]?.value?.toString() : '')?.trim() ?? '',
-                      unitPrice: (uCol < row.length ? row[uCol]?.value?.toString() : '')?.trim() ?? '',
-                      dealDate: (dCol < row.length ? row[dCol]?.value?.toString() : '')?.trim() ?? '',
+                      roomInfo: (rCol < row.length
+                                  ? row[rCol]?.value?.toString()
+                                  : '')
+                              ?.trim() ??
+                          '',
+                      area: (aCol < row.length
+                                  ? row[aCol]?.value?.toString()
+                                  : '')
+                              ?.trim() ??
+                          '',
+                      totalPrice: (tCol < row.length
+                                  ? row[tCol]?.value?.toString()
+                                  : '')
+                              ?.trim() ??
+                          '',
+                      unitPrice: (uCol < row.length
+                                  ? row[uCol]?.value?.toString()
+                                  : '')
+                              ?.trim() ??
+                          '',
+                      dealDate: (dCol < row.length
+                                  ? row[dCol]?.value?.toString()
+                                  : '')
+                              ?.trim() ??
+                          '',
                     ));
                     added++;
                   }
@@ -2485,10 +2611,12 @@ class _MainShellPageState extends State<MainShellPage> {
           children: [
             Text(
               value,
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: color),
             ),
             const SizedBox(height: 2),
-            Text(title, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            Text(title,
+                style: const TextStyle(fontSize: 11, color: Colors.grey)),
           ],
         ),
       ),
