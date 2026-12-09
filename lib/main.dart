@@ -12,9 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-const String kAppVersion = '2.1.0';
+const String kAppVersion = '2.2.0';
 const int kSchemaVersion = 2;
 const String kGithubRepo = 'mosyuchang/quickCall';
+const double kQueueItemExtent = 76.0;
 
 void main() => runApp(const AutoDialerApp());
 
@@ -340,6 +341,7 @@ class _MainShellPageState extends State<MainShellPage>
 
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _queueScrollController = ScrollController();
 
   final List<RatingOption> ratingOptions = const [
     RatingOption(score: 1, label: '1 · 空号剔除', color: Colors.red),
@@ -373,7 +375,36 @@ class _MainShellPageState extends State<MainShellPage>
     _countdownTimer?.cancel();
     _phoneStateSub?.cancel();
     _searchController.dispose();
+    _queueScrollController.dispose();
     super.dispose();
+  }
+
+  // ==================== 列表自动滚动居中核心方法 ====================
+  void _scrollToCustomerIndex(int targetIndex, {bool jump = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_queueScrollController.hasClients) return;
+      final group = activeList;
+      if (group == null || group.customers.isEmpty) return;
+
+      final safeIndex = targetIndex.clamp(0, group.customers.length - 1);
+      final viewportHeight = _queueScrollController.position.viewportDimension;
+      final maxScroll = _queueScrollController.position.maxScrollExtent;
+
+      final itemCenterOffset =
+          safeIndex * kQueueItemExtent + (kQueueItemExtent / 2);
+      final targetOffset =
+          (itemCenterOffset - viewportHeight / 2).clamp(0.0, maxScroll);
+
+      if (jump) {
+        _queueScrollController.jumpTo(targetOffset);
+      } else {
+        _queueScrollController.animateTo(
+          targetOffset,
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
   }
 
   @override
@@ -516,7 +547,12 @@ class _MainShellPageState extends State<MainShellPage>
     dealRecords = loadedDeals;
 
     await _saveAllData();
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+      if (activeList != null && activeList!.customers.isNotEmpty) {
+        _scrollToCustomerIndex(activeList!.currentIndex, jump: true);
+      }
+    }
   }
 
   Future<void> _saveAllData() async {
@@ -717,6 +753,9 @@ class _MainShellPageState extends State<MainShellPage>
       });
 
       await _saveAllData();
+      if (activeList != null && activeList!.customers.isNotEmpty) {
+        _scrollToCustomerIndex(activeList!.currentIndex);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -1410,6 +1449,9 @@ class _MainShellPageState extends State<MainShellPage>
                   }
                 });
                 _saveAllData();
+                if (activeList != null && activeList!.customers.isNotEmpty) {
+                  _scrollToCustomerIndex(activeList!.currentIndex, jump: true);
+                }
                 Navigator.pop(ctx);
               },
               child: const Text('确认导入'),
@@ -1534,6 +1576,7 @@ class _MainShellPageState extends State<MainShellPage>
       _tabIndex = 0;
     });
     _saveAllData();
+    _scrollToCustomerIndex(index);
     await FlutterPhoneDirectCaller.callNumber(phone);
   }
 
@@ -1791,6 +1834,9 @@ class _MainShellPageState extends State<MainShellPage>
     });
 
     _saveAllData();
+    if (group.customers.isNotEmpty) {
+      _scrollToCustomerIndex(group.currentIndex);
+    }
 
     if (group.currentIndex < group.customers.length) {
       _start3SecondCountdown();
@@ -2000,6 +2046,11 @@ class _MainShellPageState extends State<MainShellPage>
         onDestinationSelected: (idx) {
           _cancelCountdown();
           setState(() => _tabIndex = idx);
+          if (idx == 0 &&
+              activeList != null &&
+              activeList!.customers.isNotEmpty) {
+            _scrollToCustomerIndex(activeList!.currentIndex);
+          }
         },
         destinations: [
           const NavigationDestination(
@@ -2031,7 +2082,7 @@ class _MainShellPageState extends State<MainShellPage>
     );
   }
 
-  // -------------------- TAB 1: 外呼工作台 --------------------
+  // -------------------- TAB 1: 外呼工作台（支持自动滚动居中） --------------------
   Widget _buildDialerTab(int dueCount) {
     final group = activeList;
     final customers = group?.customers ?? [];
@@ -2040,8 +2091,9 @@ class _MainShellPageState extends State<MainShellPage>
     final current = hasCurrent ? customers[currentIndex] : null;
     final calledCount = customers.where((c) => c.rating != null).length;
 
+    final isSearching = searchQuery.trim().isNotEmpty;
     final searchResults = <int>[];
-    if (searchQuery.trim().isNotEmpty) {
+    if (isSearching) {
       final kw = searchQuery.trim().toLowerCase();
       for (int i = 0; i < customers.length; i++) {
         final c = customers[i];
@@ -2090,6 +2142,11 @@ class _MainShellPageState extends State<MainShellPage>
                       _searchController.clear();
                     });
                     _saveAllData();
+                    if (activeList != null &&
+                        activeList!.customers.isNotEmpty) {
+                      _scrollToCustomerIndex(activeList!.currentIndex,
+                          jump: true);
+                    }
                   },
                 ),
               ),
@@ -2111,476 +2168,644 @@ class _MainShellPageState extends State<MainShellPage>
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          if (dueCount > 0)
-            InkWell(
-              onTap: () => setState(() => _tabIndex = 1),
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.notifications_active,
-                        color: Colors.red, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '有 $dueCount 位高意向客户已到提醒回拨时间！点击查看',
-                        style: TextStyle(
-                            color: Colors.red.shade800,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (dueCount > 0 && !isSearching)
+              InkWell(
+                onTap: () => setState(() => _tabIndex = 1),
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.red.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.notifications_active,
+                          color: Colors.red, size: 18),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '有 $dueCount 位高意向客户已到提醒回拨时间！点击查看',
+                          style: TextStyle(
+                              color: Colors.red.shade800,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12),
+                        ),
                       ),
-                    ),
-                    const Icon(Icons.chevron_right, color: Colors.red),
-                  ],
+                      const Icon(Icons.chevron_right,
+                          color: Colors.red, size: 18),
+                    ],
+                  ),
                 ),
               ),
-            ),
 
-          Row(
-            children: [
-              _buildStatCard(
-                  '待拨打',
-                  '${(customers.length - currentIndex).clamp(0, 99999)}',
-                  Colors.blue),
-              const SizedBox(width: 8),
-              _buildStatCard('已跟进', '$calledCount', Colors.green),
-              const SizedBox(width: 8),
-              _buildStatCard('剔除空号', '${group?.removedCount ?? 0}', Colors.red),
-            ],
-          ),
-          const SizedBox(height: 10),
-
-          if (customers.isNotEmpty)
-            TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: '搜索姓名 / 号码 / 楼栋室号 快速定位...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => searchQuery = '');
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: Colors.white,
-                contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-              onChanged: (v) => setState(() => searchQuery = v),
-            ),
-
-          if (searchQuery.trim().isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                      color: Colors.black.withOpacity(0.06), blurRadius: 8),
+            if (!isSearching) ...[
+              Row(
+                children: [
+                  _buildStatCard(
+                      '待拨打',
+                      '${(customers.length - currentIndex).clamp(0, 99999)}',
+                      Colors.blue),
+                  const SizedBox(width: 8),
+                  _buildStatCard('已跟进', '$calledCount', Colors.green),
+                  const SizedBox(width: 8),
+                  _buildStatCard(
+                      '剔除空号', '${group?.removedCount ?? 0}', Colors.red),
                 ],
               ),
-              child: searchResults.isEmpty
-                  ? const Padding(
-                      padding: EdgeInsets.all(14),
-                      child:
-                          Text('未找到匹配的客户', style: TextStyle(color: Colors.grey)),
-                    )
-                  : Column(
-                      children: searchResults.take(8).map((idx) {
-                        final item = customers[idx];
-                        return ListTile(
-                          dense: true,
-                          title: Text('${item.name} · ${item.address}',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text(item.phones.join(' / ')),
-                          trailing: FilledButton.tonal(
-                            onPressed: () {
-                              _cancelCountdown();
-                              setState(() {
-                                group!.currentIndex = idx;
-                                searchQuery = '';
-                                _searchController.clear();
-                              });
-                              _saveAllData();
-                            },
-                            child: const Text('定位'),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-            ),
+              const SizedBox(height: 8),
+            ],
 
-          const SizedBox(height: 12),
+            if (customers.isNotEmpty)
+              TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  hintText: '搜索姓名 / 号码 / 楼栋室号 快速定位...',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: isSearching
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 20),
+                          onPressed: () {
+                            FocusScope.of(context).unfocus();
+                            _searchController.clear();
+                            setState(() => searchQuery = '');
+                            _scrollToCustomerIndex(currentIndex, jump: true);
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: Colors.white,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                onChanged: (v) => setState(() => searchQuery = v),
+              ),
 
-          if (current != null && group != null)
-            Card(
-              elevation: 0,
-              color: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '进度：第 ${currentIndex + 1} / ${customers.length} 位',
-                          style:
-                              const TextStyle(color: Colors.grey, fontSize: 12),
-                        ),
-                        Row(
-                          children: [
-                            TextButton.icon(
-                              onPressed: () =>
-                                  _showCustomerNotesDialog(current),
-                              icon: const Icon(Icons.edit_note, size: 18),
-                              label: Text('线索(${current.notes.length})'),
-                            ),
-                            TextButton(
-                              onPressed: () {
-                                _cancelCountdown();
-                                setState(() {
-                                  isCalling = false;
-                                  _hasLeftAppForCall = false;
-                                  _pendingRatingSheet = false;
-                                  group.currentIndex++;
-                                });
-                                _saveAllData();
-                              },
-                              child: const Text('跳过'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            current.name,
-                            style: const TextStyle(
-                                fontSize: 24, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        if (current.rating != null)
-                          Chip(
-                            label: Text('${current.rating}分'),
-                            backgroundColor: (current.rating! >= 5
-                                    ? Colors.green
-                                    : Colors.blueGrey)
-                                .withOpacity(0.15),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Text(
-                          current.activePhone,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            color: Color(0xFF2563EB),
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 1,
-                          ),
-                        ),
-                        if (current.phones.length > 1) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '号码 ${current.currentPhoneIndex + 1}/${current.phones.length}',
-                              style: const TextStyle(
-                                  fontSize: 12, color: Color(0xFF2563EB)),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        const Icon(Icons.location_on_outlined,
-                            size: 16, color: Colors.grey),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            current.address,
-                            style: const TextStyle(
-                                color: Colors.black87, fontSize: 14),
-                          ),
-                        ),
-                      ],
-                    ),
+            const SizedBox(height: 8),
 
-                    if (current.notes.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      InkWell(
-                        onTap: () => _showCustomerNotesDialog(current),
-                        child: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.shade50,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
+            // 搜索模式下展开全部搜索匹配结果，点击「定位」直接跳转并居中
+            if (isSearching)
+              Expanded(
+                child: searchResults.isEmpty
+                    ? const Center(
+                        child: Text('未找到匹配的客户',
+                            style: TextStyle(color: Colors.grey)),
+                      )
+                    : ListView.builder(
+                        itemCount: searchResults.length,
+                        itemBuilder: (ctx, rIdx) {
+                          final actualIdx = searchResults[rIdx];
+                          final item = customers[actualIdx];
+                          return Card(
+                            elevation: 0,
+                            margin: const EdgeInsets.only(bottom: 6),
+                            color: Colors.white,
+                            child: ListTile(
+                              dense: true,
+                              leading: CircleAvatar(
+                                radius: 15,
+                                backgroundColor: Colors.blue.shade50,
+                                child: Text(
+                                  '${actualIdx + 1}',
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Color(0xFF2563EB)),
+                                ),
+                              ),
+                              title: Text(
+                                '${item.name} · ${item.address}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text(item.phones.join(' / ')),
+                              trailing: FilledButton.tonal(
+                                onPressed: () {
+                                  FocusScope.of(context).unfocus();
+                                  _cancelCountdown();
+                                  setState(() {
+                                    group!.currentIndex = actualIdx;
+                                    searchQuery = '';
+                                    _searchController.clear();
+                                  });
+                                  _saveAllData();
+                                  _scrollToCustomerIndex(actualIdx);
+                                },
+                                child: const Text('定位'),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              )
+            else ...[
+              // 当前拨打客户主卡片
+              if (current != null && group != null)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.43,
+                  ),
+                  child: Card(
+                    elevation: 0,
+                    margin: EdgeInsets.zero,
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Icon(Icons.sticky_note_2_outlined,
-                                  size: 16, color: Colors.amber),
-                              const SizedBox(width: 6),
+                              Text(
+                                '进度：第 ${currentIndex + 1} / ${customers.length} 位',
+                                style: const TextStyle(
+                                    color: Colors.grey, fontSize: 12),
+                              ),
+                              Row(
+                                children: [
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                      minimumSize: const Size(0, 32),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () =>
+                                        _showCustomerNotesDialog(current),
+                                    icon: const Icon(Icons.edit_note, size: 17),
+                                    label: Text('线索(${current.notes.length})',
+                                        style: const TextStyle(fontSize: 12)),
+                                  ),
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                      minimumSize: const Size(0, 32),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () {
+                                      _cancelCountdown();
+                                      setState(() {
+                                        isCalling = false;
+                                        _hasLeftAppForCall = false;
+                                        _pendingRatingSheet = false;
+                                        group.currentIndex++;
+                                      });
+                                      _saveAllData();
+                                      if (group.customers.isNotEmpty) {
+                                        _scrollToCustomerIndex(
+                                            group.currentIndex);
+                                      }
+                                    },
+                                    child: const Text('跳过',
+                                        style: TextStyle(fontSize: 12)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
                               Expanded(
                                 child: Text(
-                                  '最新线索(${current.notes.first.time})：${current.notes.first.content}',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.amber.shade900),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
+                                  current.name,
+                                  style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                              if (current.rating != null)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text('${current.rating}分',
+                                      style: const TextStyle(fontSize: 11)),
+                                  backgroundColor: (current.rating! >= 5
+                                          ? Colors.green
+                                          : Colors.blueGrey)
+                                      .withOpacity(0.15),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Text(
+                                current.activePhone,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  color: Color(0xFF2563EB),
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 1,
+                                ),
+                              ),
+                              if (current.phones.length > 1) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blue.withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    '号码 ${current.currentPhoneIndex + 1}/${current.phones.length}',
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF2563EB)),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              const Icon(Icons.location_on_outlined,
+                                  size: 15, color: Colors.grey),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  current.address,
+                                  style: const TextStyle(
+                                      color: Colors.black87, fontSize: 13),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                      ),
-                    ],
-
-                    if (matchedPlans.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      InkWell(
-                        onTap: () => _showFullScreenImage(matchedPlans.first),
-                        child: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.blue.shade100),
-                          ),
-                          child: Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Image.file(
-                                  File(matchedPlans.first.imagePath),
-                                  width: 48,
-                                  height: 48,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) =>
-                                      const Icon(Icons.image, size: 40),
+                          if (current.notes.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            InkWell(
+                              onTap: () => _showCustomerNotesDialog(current),
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.shade50,
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                child: Row(
                                   children: [
-                                    Text(
-                                      '匹配户型：${matchedPlans.first.title}',
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13),
-                                    ),
-                                    const Text(
-                                      '点击查看高清户型大图',
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          color: Color(0xFF2563EB)),
+                                    const Icon(Icons.sticky_note_2_outlined,
+                                        size: 15, color: Colors.amber),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        '最新线索(${current.notes.first.time})：${current.notes.first.content}',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.amber.shade900),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
                                   ],
                                 ),
                               ),
-                              const Icon(Icons.zoom_in,
-                                  color: Color(0xFF2563EB)),
-                            ],
+                            ),
+                          ],
+                          if (matchedPlans.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            InkWell(
+                              onTap: () =>
+                                  _showFullScreenImage(matchedPlans.first),
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border:
+                                      Border.all(color: Colors.blue.shade100),
+                                ),
+                                child: Row(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Image.file(
+                                        File(matchedPlans.first.imagePath),
+                                        width: 40,
+                                        height: 40,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) =>
+                                            const Icon(Icons.image, size: 36),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '匹配户型：${matchedPlans.first.title}',
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12),
+                                          ),
+                                          const Text(
+                                            '点击查看高清户型大图',
+                                            style: TextStyle(
+                                                fontSize: 11,
+                                                color: Color(0xFF2563EB)),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const Icon(Icons.zoom_in,
+                                        size: 20, color: Color(0xFF2563EB)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (matchedDeals.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.green.shade50.withOpacity(0.6),
+                                borderRadius: BorderRadius.circular(8),
+                                border:
+                                    Border.all(color: Colors.green.shade100),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(Icons.trending_up,
+                                          size: 14,
+                                          color: Colors.green.shade700),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '同小区/同户型近期成交 (${matchedDeals.length}条)',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.green.shade800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  ...matchedDeals.take(3).map(
+                                        (d) => Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 2),
+                                          child: Text(
+                                            '• ${d.roomInfo} | ${d.area} | ${d.totalPrice} (${d.unitPrice}) · ${d.dealDate}',
+                                            style: const TextStyle(
+                                                fontSize: 11,
+                                                color: Colors.black87),
+                                          ),
+                                        ),
+                                      ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          if (isCountingDown)
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.orange,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 13),
+                              ),
+                              onPressed: _cancelCountdown,
+                              icon: const Icon(Icons.pause_circle_outline),
+                              label: Text(
+                                '$countdownSeconds 秒后自动拨打... (点击暂停)',
+                                style: const TextStyle(fontSize: 15),
+                              ),
+                            )
+                          else
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 13),
+                              ),
+                              onPressed: () =>
+                                  _dialCustomer(group, currentIndex),
+                              icon: const Icon(Icons.call),
+                              label: const Text('立即拨打',
+                                  style: TextStyle(fontSize: 15)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 36),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    children: [
+                      const Icon(Icons.table_chart_outlined,
+                          size: 48, color: Colors.grey),
+                      const SizedBox(height: 8),
+                      Text(
+                        customers.isEmpty
+                            ? '点击右上角导入 .xlsx 客户表\n或点击「系统升级」图标恢复旧版备份'
+                            : '当前联系表已全部拨打完成',
+                        textAlign: TextAlign.center,
+                        style:
+                            const TextStyle(color: Colors.grey, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                ),
+
+              // 底部可自动居中定位的客户队列
+              if (customers.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, top: 8, bottom: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('客户队列（自动居中当前号码，点击可定位）',
+                          style: TextStyle(fontSize: 11, color: Colors.grey)),
+                      InkWell(
+                        onTap: () => _scrollToCustomerIndex(currentIndex),
+                        child: const Text(
+                          '回到当前',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFF2563EB),
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                     ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    controller: _queueScrollController,
+                    itemExtent: kQueueItemExtent,
+                    itemCount: customers.length,
+                    itemBuilder: (ctx, idx) {
+                      final item = customers[idx];
+                      final isCurrent = idx == currentIndex;
+                      final phoneDisplay = isCurrent
+                          ? '${item.activePhone}${item.phones.length > 1 ? " (第${item.currentPhoneIndex + 1}/${item.phones.length}号)" : ""}'
+                          : item.phones.join(' / ');
 
-                    if (matchedDeals.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50.withOpacity(0.6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.green.shade100),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.trending_up,
-                                    size: 15, color: Colors.green.shade700),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '同小区/同户型近期成交参考 (${matchedDeals.length}条)',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.green.shade800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            ...matchedDeals.take(3).map(
-                                  (d) => Padding(
-                                    padding: const EdgeInsets.only(top: 2),
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Material(
+                          color:
+                              isCurrent ? Colors.blue.shade50 : Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: isCurrent
+                                ? const BorderSide(
+                                    color: Color(0xFF2563EB), width: 1.5)
+                                : BorderSide.none,
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              _cancelCountdown();
+                              setState(() => group!.currentIndex = idx);
+                              _saveAllData();
+                              _scrollToCustomerIndex(idx);
+                            },
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 15,
+                                    backgroundColor: item.rating == null
+                                        ? (isCurrent
+                                            ? const Color(0xFF2563EB)
+                                            : Colors.grey.shade200)
+                                        : (item.rating! >= 5
+                                            ? Colors.green.shade100
+                                            : Colors.blueGrey.shade100),
                                     child: Text(
-                                      '• ${d.roomInfo} | ${d.area} | ${d.totalPrice} (${d.unitPrice}) · ${d.dealDate}',
-                                      style: const TextStyle(
-                                          fontSize: 12, color: Colors.black87),
+                                      item.rating?.toString() ?? '-',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: item.rating == null
+                                            ? (isCurrent
+                                                ? Colors.white
+                                                : Colors.grey)
+                                            : (item.rating! >= 5
+                                                ? Colors.green.shade800
+                                                : Colors.blueGrey.shade800),
+                                      ),
                                     ),
                                   ),
-                                ),
-                          ],
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                '${item.name}  ·  ${item.address}',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: isCurrent
+                                                      ? FontWeight.bold
+                                                      : FontWeight.normal,
+                                                  color: isCurrent
+                                                      ? const Color(0xFF1E3A8A)
+                                                      : Colors.black87,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (isCurrent)
+                                              Container(
+                                                margin: const EdgeInsets.only(
+                                                    left: 4),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      const Color(0xFF2563EB),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  '当前',
+                                                  style: TextStyle(
+                                                      fontSize: 10,
+                                                      color: Colors.white,
+                                                      fontWeight:
+                                                          FontWeight.bold),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          item.notes.isNotEmpty
+                                              ? '$phoneDisplay | 线索：${item.notes.first.content}'
+                                              : phoneDisplay,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: isCurrent
+                                                ? const Color(0xFF2563EB)
+                                                : Colors.black54,
+                                            fontWeight: isCurrent
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.edit_note, size: 20),
+                                    onPressed: () =>
+                                        _showCustomerNotesDialog(item),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
-
-                    const SizedBox(height: 16),
-                    if (isCountingDown)
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          padding: const EdgeInsets.symmetric(vertical: 15),
-                        ),
-                        onPressed: _cancelCountdown,
-                        icon: const Icon(Icons.pause_circle_outline),
-                        label: Text(
-                          '$countdownSeconds 秒后自动拨打... (点击暂停)',
-                          style: const TextStyle(fontSize: 16),
-                        ),
-                      )
-                    else
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 15),
-                        ),
-                        onPressed: () => _dialCustomer(group, currentIndex),
-                        icon: const Icon(Icons.call),
-                        label: const Text('立即拨打', style: TextStyle(fontSize: 16)),
-                      ),
-                  ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            )
-          else
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 48),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  const Icon(Icons.table_chart_outlined,
-                      size: 56, color: Colors.grey),
-                  const SizedBox(height: 10),
-                  Text(
-                    customers.isEmpty
-                        ? '点击右上角导入 .xlsx 客户表\n或点击「系统升级」图标恢复旧版备份'
-                        : '当前联系表已全部拨打完成',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.grey, fontSize: 15),
-                  ),
-                ],
-              ),
-            ),
-
-          const SizedBox(height: 14),
-
-          if (customers.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.only(left: 4, bottom: 6),
-              child: Text('客户队列（点击任意行可定位）',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
-            ),
-            ...List.generate(customers.length, (idx) {
-              final item = customers[idx];
-              final isCurrent = idx == currentIndex;
-              return Card(
-                elevation: 0,
-                margin: const EdgeInsets.only(bottom: 6),
-                color: isCurrent ? Colors.blue.shade50 : Colors.white,
-                child: ListTile(
-                  dense: true,
-                  leading: CircleAvatar(
-                    radius: 16,
-                    backgroundColor: item.rating == null
-                        ? Colors.grey.shade200
-                        : (item.rating! >= 5
-                            ? Colors.green.shade100
-                            : Colors.blueGrey.shade100),
-                    child: Text(
-                      item.rating?.toString() ?? '-',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: item.rating == null
-                            ? Colors.grey
-                            : (item.rating! >= 5
-                                ? Colors.green.shade800
-                                : Colors.blueGrey.shade800),
-                      ),
-                    ),
-                  ),
-                  title: Text(
-                    '${item.name}  ·  ${item.address}',
-                    style: TextStyle(
-                      fontWeight:
-                          isCurrent ? FontWeight.bold : FontWeight.normal,
-                    ),
-                  ),
-                  subtitle: Text(
-                    item.notes.isNotEmpty
-                        ? '${item.phones.join(" / ")} | 线索：${item.notes.first.content}'
-                        : item.phones.join(' / '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.edit_note, size: 20),
-                    onPressed: () => _showCustomerNotesDialog(item),
-                  ),
-                  onTap: () {
-                    _cancelCountdown();
-                    setState(() => group!.currentIndex = idx);
-                    _saveAllData();
-                  },
-                ),
-              );
-            }),
+              ],
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -3169,7 +3394,7 @@ class _MainShellPageState extends State<MainShellPage>
   Widget _buildStatCard(String title, String value, Color color) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 8),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
@@ -3179,9 +3404,9 @@ class _MainShellPageState extends State<MainShellPage>
             Text(
               value,
               style: TextStyle(
-                  fontSize: 20, fontWeight: FontWeight.bold, color: color),
+                  fontSize: 19, fontWeight: FontWeight.bold, color: color),
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 1),
             Text(title,
                 style: const TextStyle(fontSize: 11, color: Colors.grey)),
           ],
